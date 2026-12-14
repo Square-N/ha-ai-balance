@@ -1,0 +1,228 @@
+"""Shared provider plumbing for the AI Balance integration.
+
+Every provider is an isolated HTTP client. It turns a provider-specific JSON
+payload into a normalised :class:`BalanceSnapshot`; nothing else in the
+integration needs to know about the provider's wire format.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+from urllib.parse import quote, quote_plus
+
+import aiohttp
+
+from ..const import SECRET_KEYS, VERSION
+
+USER_AGENT = f"ha-ai-balance/{VERSION} (+https://github.com/Square-N/ha-ai-balance)"
+
+_AUTH_HINTS = (
+    "unauthorized",
+    "unauthenticated",
+    "invalid token",
+    "invalid api key",
+    "token is invalid",
+    "api key is invalid",
+    "authentication",
+    "not authorized",
+    "permission denied",
+    "access denied",
+    "forbidden",
+    "invalid access key",
+    "not allowed",
+    "无效的token",
+    "无效的 token",
+    "token无效",
+    "token 无效",
+    "token已过期",
+    "token 已过期",
+    "令牌无效",
+    "令牌已过期",
+    "未登录",
+    "无权",
+    "认证失败",
+    "鉴权失败",
+    "身份验证失败",
+    "密钥无效",
+    "密钥不存在",
+    "401",
+    "403",
+)
+
+
+class ProviderError(Exception):
+    """A provider request failed for a non-credential reason."""
+
+
+class ProviderAuthError(ProviderError):
+    """The provider rejected the stored credential."""
+
+
+def looks_like_auth_error(message: str) -> bool:
+    """Best-effort classification for providers that return HTTP 200 errors."""
+
+    lowered = message.lower()
+    return any(hint in lowered for hint in _AUTH_HINTS)
+
+
+def to_float(value: Any) -> float | None:
+    """Parse provider money fields, which are sometimes strings."""
+
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def hash_secret(value: str) -> str:
+    """Stable, non-reversible id used as the config entry unique id."""
+
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass(slots=True)
+class BalanceItem:
+    """One currency's balance for one provider."""
+
+    currency: str
+    available: float | None = None
+    cash: float | None = None
+    voucher: float | None = None
+    gift: float | None = None
+    credit: float | None = None
+    frozen: float | None = None
+    total_spent: float | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def as_attributes(self) -> dict[str, Any]:
+        """Return the non-primary fields as sensor attributes."""
+
+        attrs: dict[str, Any] = {}
+        for key in ("cash", "voucher", "gift", "credit", "frozen", "total_spent"):
+            value = getattr(self, key)
+            if value is not None:
+                attrs[key] = value
+        attrs.update(self.extra)
+        return attrs
+
+
+@dataclass(slots=True)
+class BalanceSnapshot:
+    """A provider's full answer, normalised across providers."""
+
+    provider: str
+    items: list[BalanceItem]
+    available_flag: bool | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+class BaseProvider:
+    """Base class for one provider client.
+
+    Subclasses set ``key``/``label``/``docs_url`` and implement
+    :meth:`async_fetch`. They should never expose the credential they were
+    constructed with.
+    """
+
+    key: str = ""
+    label: str = ""
+    docs_url: str = ""
+    unofficial: bool = False
+
+    def __init__(self, session: aiohttp.ClientSession, config: Mapping[str, Any]) -> None:
+        self._session = session
+        self.config = dict(config)
+        secrets: set[str] = set()
+        for key in SECRET_KEYS:
+            value = config.get(key)
+            if not isinstance(value, str):
+                continue
+            value = value.strip()
+            if len(value) < 4:
+                continue
+            secrets.add(value)
+            secrets.add(quote(value, safe=""))
+            secrets.add(quote_plus(value))
+        self._secrets = tuple(sorted(secrets, key=len, reverse=True))
+
+    # -- identity -----------------------------------------------------
+
+    @classmethod
+    def unique_id(cls, config: Mapping[str, Any]) -> str:
+        """Return a stable, non-secret identity for this account."""
+
+        api_key = str(config.get("api_key") or "").strip()
+        if not api_key:
+            raise ProviderAuthError("API key is missing")
+        return hash_secret(api_key)
+
+    # -- helpers ------------------------------------------------------
+
+    def redact(self, text: str) -> str:
+        result = text
+        for secret in self._secrets:
+            result = result.replace(secret, "<REDACTED>")
+        return result
+
+    async def _get_json(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 25,
+        allow_4xx_json: bool = False,
+    ) -> Any:
+        """GET a JSON document, mapping failures to provider errors."""
+
+        try:
+            async with self._session.get(
+                url,
+                headers=dict(headers or {}),
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                allow_redirects=False,
+            ) as response:
+                body = await response.text()
+                if response.status in (401, 403):
+                    raise ProviderAuthError(
+                        f"HTTP {response.status}: {self.redact(body[:300])}"
+                    )
+                if 300 <= response.status < 400:
+                    raise ProviderError(f"unexpected redirect HTTP {response.status}")
+                if allow_4xx_json and 400 <= response.status < 500:
+                    try:
+                        payload = json.loads(body)
+                    except json.JSONDecodeError as err:
+                        raise ProviderError(
+                            f"HTTP {response.status}: {self.redact(body[:300])}"
+                        ) from err
+                    if isinstance(payload, dict):
+                        return payload
+                    raise ProviderError(
+                        f"HTTP {response.status}: {self.redact(body[:300])}"
+                    )
+                if response.status >= 400:
+                    raise ProviderError(
+                        f"HTTP {response.status}: {self.redact(body[:300])}"
+                    )
+                try:
+                    return json.loads(body)
+                except json.JSONDecodeError as err:
+                    raise ProviderError(
+                        "provider returned non-JSON: "
+                        f"{self.redact(body[:160])}"
+                    ) from err
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise ProviderError(
+                f"request failed: {type(err).__name__}: {self.redact(str(err))}"
+            ) from err
+
+    async def async_fetch(self) -> BalanceSnapshot:
+        raise NotImplementedError

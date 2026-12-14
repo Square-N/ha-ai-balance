@@ -1,0 +1,101 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "AI Balance",
+        "description": "Select a model provider. Each provider gets its own config entry and its own monitoring entities. You can add more than one entry for the same provider.",
+        "menu_options": {
+          "vapi": "V-API / gpt.ge",
+          "deepseek": "DeepSeek",
+          "mimo": "Xiaomi MiMo",
+          "bailian": "Bailian / Alibaba Cloud",
+          "glm": "GLM / Z.AI",
+          "kimi": "Kimi / Moonshot"
+        }
+      },
+      "vapi": {
+        "title": "V-API / gpt.ge",
+        "description": "Queries through the relay's API. Find the user ID in the personal center, and generate a system token (Access Token) in Personal Center → Security Settings. The quota-per-USD rate defaults to 500000; adjust it if the balance looks wrong.\n\n[Open console]({docs_url})",
+        "data": {
+          "access_token": "Access token",
+          "user_id": "Console user id (required)",
+          "quota_per_usd": "Quota per USD",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "deepseek": {
+        "title": "DeepSeek",
+        "description": "Queries the official API. Enter an official API key; generating a dedicated key is recommended for easier management. Use the account name to tell multiple entries apart.\n\n[Open console]({docs_url})",
+        "data": {
+          "api_key": "API key",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "mimo": {
+        "title": "Xiaomi MiMo",
+        "description": "Queries the official API. Enter an official API key; generating a dedicated key is recommended for easier management. Use the account name to tell multiple entries apart.\n\n[Open console]({docs_url})",
+        "data": {
+          "api_key": "API key",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "bailian": {
+        "title": "Bailian / Alibaba Cloud",
+        "description": "Bailian runs on Alibaba Cloud. First create a RAM user from the top-right avatar → Access Control → Identity Management → Users → Create User (choose any name; enable permanent AccessKey access). Then, on the same page, go to Permissions → Authorization → Add Authorization, select the new user, and grant AliyunBSSReadOnlyAccess. Finally, go to Identity Management → Users → the new user → Credentials → Create AccessKey (choose local development) to obtain the AccessKey ID and Secret.\n\n[Open console]({docs_url})",
+        "data": {
+          "access_key_id": "AccessKey ID",
+          "access_key_secret": "AccessKey secret",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "glm": {
+        "title": "GLM / Z.AI",
+        "description": "Queries an undocumented official endpoint; it may break if the page changes. Enter an official API key; generating a dedicated key is recommended. Use the account name to tell multiple entries apart.\n\n[Open console]({docs_url})",
+        "data": {
+          "api_key": "API key",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "kimi": {
+        "title": "Kimi / Moonshot",
+        "description": "Queries the official API. Enter an official API key; generating a dedicated key is recommended for easier management. Use the account name to tell multiple entries apart.\n\n[Open console]({docs_url})",
+        "data": {
+          "api_key": "API key",
+          "account_name": "Account name (optional)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate {provider}",
+        "description": "The stored credential was rejected. Enter a new one; the old value is replaced in place.\n\n[Open console]({docs_url})",
+        "data": {
+          "api_key": "API key",
+          "access_token": "Access token",
+          "access_key_id": "AccessKey ID",
+          "access_key_secret": "AccessKey secret"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The provider rejected this credential.",
+      "cannot_connect": "Could not reach the provider. Check the network and try again.",
+      "unknown": "Unexpected error. Check the Home Assistant log."
+    },
+    "abort": {
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "Re-authentication was successful.",
+      "reauth_failed": "The config entry disappeared during re-authentication."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "AI Balance options",
+        "description": "Polling interval applies to this provider only. The threshold is in the provider's primary currency and drives the low-balance binary sensor.",
+        "data": {
+          "scan_interval": "Polling interval (minutes)",
+          "low_balance_threshold": "Low balance threshold"
+        }
+      }
+    }
+  }
+}
