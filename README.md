@@ -6,9 +6,9 @@
 
 [![hacs_badge](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Square-N&repository=ha-ai-balance&category=integration)
 
-在 Home Assistant 中统一监控 6 家 AI 模型提供商的账户余额。每个提供商/账户作为独立配置条目运行，互不干扰。
+在 Home Assistant 中统一监控 7 家 AI 模型提供商的账户余额 / 套餐额度。每个提供商/账户作为独立配置条目运行，互不干扰。
 
-> Monitor account balances for six AI model providers (V-API, DeepSeek, Xiaomi MiMo, Alibaba Cloud Bailian, GLM, Kimi) in Home Assistant. Each provider/account runs as an independent config entry with isolated polling and entities.
+> Monitor account balances and plan quotas for seven AI model providers (V-API, DeepSeek, Xiaomi MiMo, Alibaba Cloud Bailian, GLM, Kimi, Volcengine Ark Agent Plan) in Home Assistant. Each provider/account runs as an independent config entry with isolated polling and entities.
 
 ## 支持的提供商
 
@@ -20,12 +20,14 @@
 | **阿里云百炼（BSS）** | 阿里云 `QueryAccountBalance` | AccessKey ID + Secret | CNY |
 | **GLM / 智谱** | 控制台余额接口（非公开 API） | API Key | CNY |
 | **Kimi / Moonshot** | `/v1/users/me/balance` | API Key | CNY |
+| **火山方舟 Agent Plan（个人版）** | 管控面 `GetAFPUsage`（V4 签名） | AccessKey ID + Secret | AFP 使用率（%） |
 
 ## 主要特性
 
 - **多账户与故障隔离**：每个账户独立轮询，单家接口超时、限流或凭据失效不会影响其他提供商。
 - **自动多币种拆分**：如 DeepSeek、MiMo 返回多个币种，会自动按币种创建对应的余额传感器。
 - **低余额告警**：支持按账户单独配置低余额阈值，触发 `binary_sensor` 告警。
+- **配额型套餐**：Agent Plan 按 5 小时 / 日 / 周 / 月四个滚动窗口生成使用率传感器（日窗口默认禁用），属性含已用 / 配额 / 剩余 / 重置时间。
 - **按需手动刷新**：提供 `button` 刷新实体（内置 30 秒冷却，防止频繁请求触发限流）。
 - **完善的重认证与诊断**：凭据失效会提示重新认证并暂停轮询；支持导出已自动脱敏的诊断信息。
 
@@ -72,12 +74,22 @@
 | `button.deepseek_refresh` | 按钮 | 手动立即刷新（30 秒冷却） |
 | `binary_sensor.deepseek_low_balance` | 告警 | 余额低于设定阈值时变为 `on` |
 
+配额型提供商（如火山方舟 Agent Plan）不创建余额 / 低余额实体，而是按窗口创建使用率传感器：
+
+| 实体 | 说明 |
+| --- | --- |
+| `sensor.<provider>_afp_5h_usage` | 近 5 小时 AFP 已用比例（%） |
+| `sensor.<provider>_afp_1d_usage` | 近 1 天 AFP 已用比例（默认禁用，可在实体注册表手动启用） |
+| `sensor.<provider>_afp_7d_usage` | 近 7 天 AFP 已用比例（%） |
+| `sensor.<provider>_afp_30d_usage` | 近 30 天 AFP 已用比例（%） |
+
 > **说明**：余额传感器的状态属性中包含现金、赠金、代金券、授信、冻结金额等明细（视各家接口返回而定）。由于账户余额会随充值和消费上下波动，余额传感器不启用长期统计 `state_class`，仅保留历史记录曲线；累计消费传感器使用 `state_class: total`。
 
 ## 各提供商注意事项
 
 - **V-API**：需要填写控制台「用户 ID」及 Access Token；`quota_per_usd` 默认为 `500000`，如站点汇率不同可在添加时修改。
 - **阿里云百炼**：通过阿里云费用中心（BSS）查询的是**阿里云账户总余额**，而非百炼单独额度。建议创建仅具备 BSS 只读权限的 RAM 子账号 AccessKey。
+- **火山方舟 Agent Plan**：仅支持个人版套餐；企业版席位需 `GetSeatAFPUsage` 等接口，暂未支持。需创建火山引擎 IAM 子用户并授予方舟只读权限（如 `ArkReadOnlyAccess`），使用其 AccessKey 调用管控面 OpenAPI（与方舟推理 API Key 不是同一套凭据）。
 - **GLM / 智谱**：目前依赖控制台非公开接口（实体属性中会标注 `unofficial_api: true`），若官方页面改版可能导致接口失效。
 - **Kimi / Moonshot**：主余额已包含代金券，现金与代金券明细可在实体属性中查看。
 

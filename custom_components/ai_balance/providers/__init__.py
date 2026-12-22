@@ -11,6 +11,7 @@ from .glm import GlmProvider
 from .kimi import KimiProvider
 from .mimo import MimoProvider
 from .vapi import VapiProvider
+from .volc_ark_plan import VolcArkAgentPlanProvider
 
 PROVIDERS: Final[dict[str, type[BaseProvider]]] = {
     provider.key: provider
@@ -21,6 +22,7 @@ PROVIDERS: Final[dict[str, type[BaseProvider]]] = {
         BailianProvider,
         GlmProvider,
         KimiProvider,
+        VolcArkAgentPlanProvider,
     )
 }
 
@@ -32,6 +34,7 @@ PROVIDER_MENU: Final[tuple[str, ...]] = (
     "bailian",
     "glm",
     "kimi",
+    "volc_ark_plan",
 )
 
 

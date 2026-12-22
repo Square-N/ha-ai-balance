@@ -26,6 +26,26 @@ async def async_get_config_entry_diagnostics(
         return {"entry": {"title": entry.title, "data": _redact(entry.data)}}
 
     snapshot = coordinator.data
+    quotas = []
+    if snapshot:
+        for quota in snapshot.quotas:
+            quotas.append(
+                {
+                    "window": quota.window,
+                    "label": quota.label,
+                    "unit": quota.unit,
+                    "used": quota.used,
+                    "quota": quota.quota,
+                    "remaining": quota.remaining,
+                    "enabled_default": quota.enabled_default,
+                    "reset_time": quota.reset_time.isoformat()
+                    if quota.reset_time
+                    else None,
+                    "subscribe_time": quota.subscribe_time.isoformat()
+                    if quota.subscribe_time
+                    else None,
+                }
+            )
     return {
         "entry": {
             "title": entry.title,
@@ -41,6 +61,7 @@ async def async_get_config_entry_diagnostics(
         "snapshot": {
             "available_flag": snapshot.available_flag,
             "items": [asdict(item) for item in snapshot.items],
+            "quotas": quotas,
             "raw": snapshot.raw,
         }
         if snapshot

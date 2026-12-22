@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN
 from .coordinator import BalanceCoordinator
 from .entity import AiBalanceEntity
-from .providers.base import BalanceItem, BalanceSnapshot
+from .providers.base import BalanceItem, BalanceSnapshot, QuotaItem
 
 
 
@@ -129,6 +129,66 @@ class LastRefreshSensor(AiBalanceEntity, SensorEntity):
         return True
 
 
+class QuotaUsageSensor(AiBalanceEntity, SensorEntity):
+    """Used percentage of one rolling quota window (e.g. AFP)."""
+
+    _attr_native_unit_of_measurement = "%"
+    _attr_suggested_display_precision = 1
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:gauge"
+
+    def __init__(
+        self,
+        coordinator: BalanceCoordinator,
+        entry: ConfigEntry,
+        quota: QuotaItem,
+    ) -> None:
+        super().__init__(coordinator, entry)
+        self._window = quota.window
+        self._attr_unique_id = f"{entry.entry_id}_afp_{quota.window}"
+        self._attr_name = quota.label
+        self.entity_id = f"sensor.{self._slug}_afp_{quota.window}_usage"
+        self._attr_entity_registry_enabled_default = quota.enabled_default
+
+    def _quota(self) -> QuotaItem | None:
+        snapshot = self.coordinator.data
+        if snapshot is None:
+            return None
+        return next(
+            (quota for quota in snapshot.quotas if quota.window == self._window),
+            None,
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        quota = self._quota()
+        return quota.usage_percent if quota else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        quota = self._quota()
+        attrs: dict[str, object] = {
+            "provider": self.coordinator.data.provider
+            if self.coordinator.data
+            else self._slug,
+            "window": self._window,
+            "unit": quota.unit if quota else None,
+            "used": quota.used if quota else None,
+            "quota": quota.quota if quota else None,
+            "remaining": quota.remaining if quota else None,
+        }
+        if self.coordinator.data:
+            plan_type = self.coordinator.data.raw.get("plan_type")
+            if plan_type is not None:
+                attrs["plan_type"] = plan_type
+        if quota:
+            if quota.reset_time:
+                attrs["reset_time"] = quota.reset_time.isoformat()
+            if quota.subscribe_time:
+                attrs["subscribe_time"] = quota.subscribe_time.isoformat()
+        return attrs
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -137,6 +197,7 @@ async def async_setup_entry(
     coordinator: BalanceCoordinator = hass.data[DOMAIN][entry.entry_id]
     known_currencies: set[str] = set()
     known_total_spent: set[str] = set()
+    known_quota_windows: set[str] = set()
 
     @callback
     def _sync_entities() -> None:
@@ -164,6 +225,13 @@ async def async_setup_entry(
                 new.append(TotalSpentSensor(coordinator, entry, item, not multi))
         if new:
             async_add_entities(new, update_before_add=False)
+        new_quota: list[SensorEntity] = []
+        for quota in snapshot.quotas:
+            if quota.window not in known_quota_windows:
+                known_quota_windows.add(quota.window)
+                new_quota.append(QuotaUsageSensor(coordinator, entry, quota))
+        if new_quota:
+            async_add_entities(new_quota, update_before_add=False)
 
     async_add_entities([LastRefreshSensor(coordinator, entry)], update_before_add=False)
     _sync_entities()

@@ -8,7 +8,7 @@ from homeassistant.const import Platform
 
 DOMAIN: Final = "ai_balance"
 NAME: Final = "AI Balance"
-VERSION: Final = "0.2.5"
+VERSION: Final = "0.3.0"
 
 CONF_PROVIDER: Final = "provider"
 CONF_ACCOUNT_NAME: Final = "account_name"

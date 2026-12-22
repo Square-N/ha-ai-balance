@@ -10,7 +10,8 @@
           "mimo": "Xiaomi MiMo",
           "bailian": "Bailian / Alibaba Cloud",
           "glm": "GLM / Z.AI",
-          "kimi": "Kimi / Moonshot"
+          "kimi": "Kimi / Moonshot",
+          "volc_ark_plan": "Volcengine Ark Agent Plan"
         }
       },
       "vapi": {
@@ -64,6 +65,15 @@
           "account_name": "Account name (optional)"
         }
       },
+      "volc_ark_plan": {
+        "title": "Volcengine Ark Agent Plan",
+        "description": "Queries the personal Agent Plan AFP quota (5-hour, daily, weekly, monthly windows). Create an IAM user in the Volcengine console (Access Control → Users) with Ark read-only permission such as ArkReadOnlyAccess, then use its Access Key. This is a management-plane OpenAPI credential, not an Ark inference API key.\n\n[Open console]({docs_url})",
+        "data": {
+          "access_key_id": "AccessKey ID",
+          "access_key_secret": "AccessKey secret",
+          "account_name": "Account name (optional)"
+        }
+      },
       "reauth_confirm": {
         "title": "Re-authenticate {provider}",
         "description": "The stored credential was rejected. Enter a new one; the old value is replaced in place.\n\n[Open console]({docs_url})",
@@ -90,7 +100,7 @@
     "step": {
       "init": {
         "title": "AI Balance options",
-        "description": "Polling interval applies to this provider only. The threshold is in the provider's primary currency and drives the low-balance binary sensor.",
+        "description": "Polling interval applies to this provider only. The threshold (monetary providers only) is in the provider's primary currency and drives the low-balance binary sensor.",
         "data": {
           "scan_interval": "Polling interval (minutes)",
           "low_balance_threshold": "Low balance threshold"

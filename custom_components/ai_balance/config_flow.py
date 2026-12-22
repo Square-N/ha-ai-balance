@@ -62,7 +62,7 @@ def _basic_schema(key: str) -> vol.Schema:
                 ): vol.All(vol.Coerce(int), vol.Range(min=1)),
             }
         )
-    if key == "bailian":
+    if key in ("bailian", "volc_ark_plan"):
         return vol.Schema(
             {
                 vol.Required(CONF_ACCESS_KEY_ID): _PLAIN_TEXT,
@@ -83,7 +83,7 @@ def _reauth_schema(key: str, data: Mapping[str, Any]) -> vol.Schema:
 
     if key == "vapi":
         return vol.Schema({vol.Required(CONF_ACCESS_TOKEN): _SECRET_TEXT})
-    if key == "bailian":
+    if key in ("bailian", "volc_ark_plan"):
         # The AccessKey ID is the account identity; only rotate the secret here.
         return vol.Schema({vol.Required(CONF_ACCESS_KEY_SECRET): _SECRET_TEXT})
     return vol.Schema({vol.Required(CONF_API_KEY): _SECRET_TEXT})
@@ -114,6 +114,9 @@ class AiBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_kimi(self, user_input=None):
         return await self._async_provider_step("kimi", user_input)
+
+    async def async_step_volc_ark_plan(self, user_input=None):
+        return await self._async_provider_step("volc_ark_plan", user_input)
 
     async def _async_provider_step(self, key: str, user_input: dict[str, Any] | None):
         cls = PROVIDERS[key]
@@ -208,36 +211,40 @@ class AiBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class AiBalanceOptionsFlow(config_entries.OptionsFlowWithReload):
-    """Polling interval and low-balance threshold for this provider."""
+    """Polling interval and (for monetary providers) low-balance threshold."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
         options = self.config_entry.options
+        key = str(self.config_entry.data.get(CONF_PROVIDER) or "")
+        provider_cls = get_provider_class(key) if key in PROVIDERS else None
+        schema: dict[Any, Any] = {
+            vol.Optional(
+                CONF_SCAN_INTERVAL,
+                default=options.get(
+                    CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES
+                ),
+            ): vol.All(
+                vol.Coerce(int),
+                vol.Range(
+                    min=MIN_SCAN_INTERVAL_MINUTES,
+                    max=MAX_SCAN_INTERVAL_MINUTES,
+                ),
+            ),
+        }
+        if provider_cls is None or provider_cls.has_monetary_balance:
+            schema[
+                vol.Optional(
+                    CONF_LOW_BALANCE_THRESHOLD,
+                    default=options.get(
+                        CONF_LOW_BALANCE_THRESHOLD,
+                        DEFAULT_LOW_BALANCE_THRESHOLD,
+                    ),
+                )
+            ] = vol.All(vol.Coerce(float), vol.Range(min=0))
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_SCAN_INTERVAL,
-                        default=options.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES
-                        ),
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(
-                            min=MIN_SCAN_INTERVAL_MINUTES,
-                            max=MAX_SCAN_INTERVAL_MINUTES,
-                        ),
-                    ),
-                    vol.Optional(
-                        CONF_LOW_BALANCE_THRESHOLD,
-                        default=options.get(
-                            CONF_LOW_BALANCE_THRESHOLD,
-                            DEFAULT_LOW_BALANCE_THRESHOLD,
-                        ),
-                    ): vol.All(vol.Coerce(float), vol.Range(min=0)),
-                }
-            ),
+            data_schema=vol.Schema(schema),
         )

@@ -53,6 +53,9 @@ from custom_components.ai_balance.providers.base import (  # noqa: E402
     ProviderError,
     to_float,
 )
+from custom_components.ai_balance.providers.volc_ark_plan import (  # noqa: E402
+    build_signed_headers,
+)
 
 
 class FakeResponse:
@@ -79,6 +82,23 @@ class FakeSession:
         self.calls.append(
             {
                 "url": url,
+                "headers": headers or {},
+                "timeout": timeout,
+                "allow_redirects": kwargs.get("allow_redirects"),
+            }
+        )
+        item = self.responses.pop(0) if isinstance(self.responses, list) else self.responses
+        if isinstance(item, Exception):
+            raise item
+        status, payload = item
+        body = payload if isinstance(payload, str) else json.dumps(payload)
+        return FakeResponse(status, body)
+
+    def post(self, url, data=None, headers=None, timeout=None, **kwargs):
+        self.calls.append(
+            {
+                "url": url,
+                "data": data,
                 "headers": headers or {},
                 "timeout": timeout,
                 "allow_redirects": kwargs.get("allow_redirects"),
@@ -406,6 +426,221 @@ def test_empty_balances_are_errors():
             pass
         else:
             raise AssertionError(f"{key} empty balances should fail")
+
+
+def test_volc_ark_signature_matches_official_vector():
+    headers = build_signed_headers(
+        # 官方文档示例凭据，拆分写法避免被 secret scanning 误报
+        "AKLT" + "YWViMTVmZGYzM2E0NDI5Mzk2MDZjNjFmMjc2MjRjMzg",
+        "WkRZeE1EQmxPVGhsWWpWak5HVmtNbUUxTXpZeU9UVXlOMlE1TmpZeVlqTQ==",
+        action="ListBill",
+        body=b'{"Limit":10,"BillPeriod":"2023-08"}',
+        version="2022-01-01",
+        host="billing.volcengineapi.com",
+        service="billing",
+        x_date="20250329T180937Z",
+        signed_headers="host;x-date",
+    )
+    assert headers["Authorization"].endswith(
+        "Signature=5e8480ceea12d0000a23c054151c50dd02c1a7dec835004057d19f13d53a7658"
+    )
+
+
+def test_volc_ark_plan_parse():
+    payload = {
+        "ResponseMetadata": {"RequestId": "req-1", "Action": "GetAFPUsage"},
+        "Result": {
+            "PlanType": "Medium",
+            "AFPFiveHour": {
+                "Quota": "10000.0",
+                "Used": "209.3",
+                "SubscribeTime": 1766380000000,
+                "ResetTime": 1766398000000,
+            },
+            "AFPDaily": {
+                "Quota": "50000.0",
+                "Used": "0.0",
+                "SubscribeTime": 1766300000000,
+                "ResetTime": 1766386400000,
+            },
+            "AFPWeekly": {
+                "Quota": "35000.0",
+                "Used": "581.7",
+                "SubscribeTime": 1766000000000,
+                "ResetTime": 1766604800000,
+            },
+            "AFPMonthly": {
+                "Quota": "100000.0",
+                "Used": "39243.1",
+                "SubscribeTime": 1765000000000,
+                "ResetTime": 1767600000000,
+            },
+        },
+    }
+    snapshot = asyncio.run(
+        _fetch(
+            "volc_ark_plan",
+            {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+            (200, payload),
+        )
+    )
+    assert snapshot.items == []
+    assert snapshot.raw["plan_type"] == "Medium"
+    quotas = {quota.window: quota for quota in snapshot.quotas}
+    assert set(quotas) == {"5h", "1d", "7d", "30d"}
+    assert quotas["5h"].used == 209.3 and quotas["5h"].quota == 10000.0
+    assert abs(quotas["5h"].usage_percent - 2.093) < 0.01
+    assert abs(quotas["5h"].remaining - 9790.7) < 0.01
+    assert quotas["1d"].enabled_default is False
+    assert quotas["5h"].enabled_default is True
+    assert quotas["30d"].usage_percent > 39
+    assert quotas["5h"].reset_time is not None
+    assert quotas["5h"].reset_time.tzinfo is not None
+
+
+def test_volc_ark_plan_zero_quota_and_auth():
+    zero_payload = {
+        "Result": {
+            "PlanType": "Small",
+            "AFPDaily": {"Quota": "0", "Used": "0", "ResetTime": 0},
+        }
+    }
+    snapshot = asyncio.run(
+        _fetch(
+            "volc_ark_plan",
+            {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+            (200, zero_payload),
+        )
+    )
+    assert snapshot.quotas[0].usage_percent is None
+    assert snapshot.quotas[0].reset_time is None
+
+    try:
+        asyncio.run(
+            _fetch(
+                "volc_ark_plan",
+                {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+                (
+                    401,
+                    {
+                        "ResponseMetadata": {
+                            "Error": {
+                                "Code": "SignatureDoesNotMatch",
+                                "Message": "bad signature",
+                            }
+                        }
+                    },
+                ),
+            )
+        )
+    except ProviderAuthError:
+        pass
+    else:
+        raise AssertionError("401 SignatureDoesNotMatch should raise ProviderAuthError")
+
+    try:
+        asyncio.run(
+            _fetch(
+                "volc_ark_plan",
+                {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+                (400, {"ResponseMetadata": {"Error": {"Code": "InvalidParameter", "Message": "bad"}}}),
+            )
+        )
+    except ProviderAuthError:
+        raise AssertionError("non-auth 400 must not be treated as auth")
+    except ProviderError:
+        pass
+
+
+def test_volc_ark_plan_registry():
+    cls = get_provider_class("volc_ark_plan")
+    assert "Agent Plan" in cls.label
+    assert cls.has_monetary_balance is False
+
+
+def test_volc_ark_plan_default_headers_and_metadata_edges():
+    body = {
+        "ResponseMetadata": None,
+        "Result": {
+            "PlanType": "Small",
+            "AFPMonthly": {"Quota": "1000", "Used": "100", "ResetTime": 1767600000000},
+        },
+    }
+    session = FakeSession((200, body))
+    provider = get_provider_class("volc_ark_plan")(
+        session,
+        {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.quotas[0].usage_percent == 10.0
+    headers = session.calls[0]["headers"]
+    assert "SignedHeaders=host;x-content-sha256;x-date" in headers["Authorization"]
+    assert headers["X-Content-Sha256"] == __import__("hashlib").sha256(b"{}").hexdigest()
+    assert session.calls[0]["data"] == b"{}"
+
+    for payload in (
+        {"ResponseMetadata": None},
+        {"ResponseMetadata": {}, "Result": {"PlanType": "Small"}},
+    ):
+        try:
+            asyncio.run(
+                _fetch(
+                    "volc_ark_plan",
+                    {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+                    (200, payload),
+                )
+            )
+        except ProviderError:
+            pass
+        else:
+            raise AssertionError("missing Result / quota windows should raise ProviderError")
+
+
+def test_volc_ark_plan_403_and_redaction():
+    for status, code, expected in (
+        (403, "AccessDenied", ProviderAuthError),
+        (403, "InvalidParameter", ProviderError),
+        (400, "AccessDenied", ProviderAuthError),
+    ):
+        body = {"ResponseMetadata": {"Error": {"Code": code, "Message": "denied"}}}
+        try:
+            asyncio.run(
+                _fetch(
+                    "volc_ark_plan",
+                    {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+                    (status, body),
+                )
+            )
+        except expected:
+            pass
+        else:
+            raise AssertionError(f"HTTP {status} {code} should raise {expected.__name__}")
+
+    secret_id = "AKLT-very-secret-id"
+    secret_key = "super-secret-key-value"
+    try:
+        asyncio.run(
+            _fetch(
+                "volc_ark_plan",
+                {"access_key_id": secret_id, "access_key_secret": secret_key},
+                (
+                    400,
+                    {
+                        "ResponseMetadata": {
+                            "Error": {
+                                "Code": "InvalidParameter",
+                                "Message": f"bad {secret_id} / {secret_key}",
+                            }
+                        }
+                    },
+                ),
+            )
+        )
+    except ProviderError as err:
+        assert secret_id not in str(err) and secret_key not in str(err)
+        assert "<REDACTED>" in str(err)
+    else:
+        raise AssertionError("error should be raised")
 
 
 if __name__ == "__main__":

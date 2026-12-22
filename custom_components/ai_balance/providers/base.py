@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import math
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 from urllib.parse import quote, quote_plus
@@ -122,6 +123,39 @@ class BalanceSnapshot:
     items: list[BalanceItem]
     available_flag: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    quotas: list["QuotaItem"] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class QuotaItem:
+    """One rolling-window quota (e.g. Agent Plan AFP windows).
+
+    Quotas are usage percentages, not money, so they are kept apart from
+    :class:`BalanceItem` and rendered by a dedicated percentage sensor.
+    """
+
+    window: str
+    label: str
+    used: float | None = None
+    quota: float | None = None
+    unit: str = "AFP"
+    reset_time: datetime | None = None
+    subscribe_time: datetime | None = None
+    enabled_default: bool = True
+
+    @property
+    def remaining(self) -> float | None:
+        if self.used is None or self.quota is None:
+            return None
+        return self.quota - self.used
+
+    @property
+    def usage_percent(self) -> float | None:
+        """Used / quota * 100; None when the provider gives no usable quota."""
+
+        if self.used is None or self.quota is None or self.quota <= 0:
+            return None
+        return self.used / self.quota * 100
 
 
 class BaseProvider:
@@ -136,6 +170,7 @@ class BaseProvider:
     label: str = ""
     docs_url: str = ""
     unofficial: bool = False
+    has_monetary_balance: bool = True
 
     def __init__(self, session: aiohttp.ClientSession, config: Mapping[str, Any]) -> None:
         self._session = session
@@ -218,6 +253,82 @@ class BaseProvider:
                     raise ProviderError(
                         "provider returned non-JSON: "
                         f"{self.redact(body[:160])}"
+                    ) from err
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise ProviderError(
+                f"request failed: {type(err).__name__}: {self.redact(str(err))}"
+            ) from err
+
+    async def _post_json(
+        self,
+        url: str,
+        payload: Mapping[str, Any],
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 25,
+        allow_4xx_json: bool = False,
+    ) -> Any:
+        """POST a JSON body and decode the JSON response."""
+
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return await self._post_json_bytes(
+            url,
+            body,
+            headers=headers,
+            timeout=timeout,
+            allow_4xx_json=allow_4xx_json,
+        )
+
+    async def _post_json_bytes(
+        self,
+        url: str,
+        body: bytes,
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 25,
+        allow_4xx_json: bool = False,
+    ) -> Any:
+        """POST an already-serialised body (so a signature matches the bytes)."""
+
+        try:
+            async with self._session.post(
+                url,
+                data=body,
+                headers=dict(headers or {}),
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                allow_redirects=False,
+            ) as response:
+                text = await response.text()
+                if response.status == 401 or (
+                    response.status == 403 and not allow_4xx_json
+                ):
+                    raise ProviderAuthError(
+                        f"HTTP {response.status}: {self.redact(text[:300])}"
+                    )
+                if 300 <= response.status < 400:
+                    raise ProviderError(f"unexpected redirect HTTP {response.status}")
+                if allow_4xx_json and 400 <= response.status < 500:
+                    try:
+                        decoded = json.loads(text)
+                    except json.JSONDecodeError as err:
+                        raise ProviderError(
+                            f"HTTP {response.status}: {self.redact(text[:300])}"
+                        ) from err
+                    if isinstance(decoded, dict):
+                        return decoded
+                    raise ProviderError(
+                        f"HTTP {response.status}: {self.redact(text[:300])}"
+                    )
+                if response.status >= 400:
+                    raise ProviderError(
+                        f"HTTP {response.status}: {self.redact(text[:300])}"
+                    )
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError as err:
+                    raise ProviderError(
+                        "provider returned non-JSON: "
+                        f"{self.redact(text[:160])}"
                     ) from err
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise ProviderError(

@@ -64,4 +64,6 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator: BalanceCoordinator = hass.data[DOMAIN][entry.entry_id]
+    if not coordinator.provider.has_monetary_balance:
+        return
     async_add_entities([LowBalanceBinarySensor(coordinator, entry)])
