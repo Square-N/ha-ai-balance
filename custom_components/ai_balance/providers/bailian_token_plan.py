@@ -71,17 +71,23 @@ _WINDOW_TRANSLATION_KEYS = {
     "1m": "quota_monthly",
 }
 
-_ACS_AUTH_HINTS = (
-    "nopermission",
-    "invalidaccesskey",
-    "signaturedoesnotmatch",
-    "accesskeydisabled",
-    "forbidden",
-    "unauthorized",
-    "authentication",
-    "invalidsecuritytoken",
+_ACS_AUTH_CODES = frozenset(
+    {
+        "nopermission",
+        "invalidaccesskey",
+        "invalidaccesskeyid",
+        "invalidaccesskeyid.notfound",
+        "invalidaccesskeyid.inactive",
+        "accesskeydisabled",
+        "signaturedoesnotmatch",
+        "forbidden",
+        "unauthorized",
+        "invalidsecuritytoken",
+    }
 )
-_CONSOLE_AUTH_HINTS = (
+_ACS_AUTH_PREFIXES = ("forbidden.", "invalidaccesskeyid.", "invalidsecuritytoken.")
+# Only consulted when the console response carries no usable error code.
+_CONSOLE_AUTH_CODE_MARKERS = (
     "notauthorised",
     "notauthorized",
     "nopermission",
@@ -93,17 +99,25 @@ _CONSOLE_AUTH_HINTS = (
     "notlogined",
     "notlogin",
     "sessionexpired",
-    "session expired",
+)
+_CONSOLE_AUTH_MESSAGE_HINTS = (
     "未授权",
     "无权限",
+    "登录已过期",
+    "请登录",
+    "forbidden",
+    "unauthorized",
+    "not authorized",
+    "not authorised",
+    "permission denied",
 )
-_SESSION_EXPIRED_HINTS = (
+_SESSION_EXPIRED_CODE_MARKERS = (
     "consoleneedlogin",
     "notlogined",
     "notlogin",
     "sessionexpired",
-    "session expired",
 )
+_SESSION_EXPIRED_MESSAGE_HINTS = ("session expired", "登录已过期", "登录过期")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +129,9 @@ class BailianSite:
     console_action: str
     mint_host: str
     addon_commodity: str
+    # bailian-cli-core 2.33.0 sends BAILIAN_ALIYUN for every region/site; kept
+    # per-site in case Alibaba ever splits the value.
+    console_site: str = "BAILIAN_ALIYUN"
 
 
 SITES: dict[str, BailianSite] = {
@@ -143,9 +160,37 @@ SITES: dict[str, BailianSite] = {
 DEFAULT_SITE = "domestic_cn_beijing"
 
 
-def _matches(text: str, hints: tuple[str, ...]) -> bool:
-    lowered = text.lower()
-    return any(hint in lowered for hint in hints)
+def _is_acs_auth_code(code: str) -> bool:
+    """ACS error codes that mean the AccessKey itself was rejected."""
+
+    lowered = code.strip().lower()
+    if not lowered:
+        return False
+    return lowered in _ACS_AUTH_CODES or lowered.startswith(_ACS_AUTH_PREFIXES)
+
+
+def _is_console_auth(code: str, message: str) -> bool:
+    """Whether a console error is a credential problem (prefer the code)."""
+
+    lowered = code.strip().lower()
+    if any(marker in lowered for marker in _CONSOLE_AUTH_CODE_MARKERS):
+        return True
+    if lowered and lowered not in ("unknown", "unexpectedresponse"):
+        return False
+    message_lower = message.lower()
+    return any(hint in message_lower for hint in _CONSOLE_AUTH_MESSAGE_HINTS)
+
+
+def _is_session_expired(code: str, message: str) -> bool:
+    """Whether the console token expired and a re-mint can recover."""
+
+    lowered = code.strip().lower()
+    if any(marker in lowered for marker in _SESSION_EXPIRED_CODE_MARKERS):
+        return True
+    if lowered and lowered not in ("unknown", "unexpectedresponse"):
+        return False
+    message_lower = message.lower()
+    return any(hint in message_lower for hint in _SESSION_EXPIRED_MESSAGE_HINTS)
 
 
 def build_acs_headers(
@@ -287,6 +332,7 @@ class BailianTokenPlanProvider(BaseProvider):
         super().__init__(session, config)
         self._token: str | None = None
         self._token_expires = 0.0
+        self._token_lock = asyncio.Lock()
 
     @classmethod
     def unique_id(cls, config: Mapping[str, Any]) -> str:
@@ -309,47 +355,59 @@ class BailianTokenPlanProvider(BaseProvider):
         secret_access_key: str,
         site: BailianSite,
         *,
-        force: bool = False,
+        failed_token: str | None = None,
     ) -> str:
-        now = time.monotonic()
-        if not force and self._token and now < self._token_expires:
-            return self._token
+        """Return a cached console token, minting one when needed.
 
-        headers = build_acs_headers(
-            access_key_id, secret_access_key, host=site.mint_host
-        )
-        headers.pop("host", None)  # aiohttp sets Host from the URL
-        headers["Accept"] = "application/json"
-        headers["User-Agent"] = USER_AGENT
-        payload = await self._post_json_bytes(
-            f"https://{site.mint_host}{ACS_PATH}",
-            b"",
-            headers=headers,
-            timeout=30,
-            allow_4xx_json=True,
-        )
-        token = ""
-        if isinstance(payload, dict):
-            token = str(payload.get("cliAccessToken") or "").strip()
-        if token:
-            self._token = token
-            self._token_expires = time.monotonic() + TOKEN_TTL_SECONDS
-            return token
+        ``failed_token`` is the token that just got rejected.  It only forces a
+        refresh while it is still the cached token; if a concurrent caller has
+        already replaced it, the fresh token is reused instead of minting again.
+        """
 
-        code = ""
-        message = ""
-        if isinstance(payload, dict):
-            code = str(payload.get("Code") or payload.get("code") or "")
-            message = str(payload.get("Message") or payload.get("message") or "")
-        detail = (
-            f"{code}: {message}"
-            if code and message
-            else (code or message or "missing cliAccessToken")
-        )
-        error_cls = (
-            ProviderAuthError if _matches(code, _ACS_AUTH_HINTS) else ProviderError
-        )
-        raise error_cls(f"GenerateCLIAccessToken failed: {self.redact(detail)}")
+        async with self._token_lock:
+            now = time.monotonic()
+            if (
+                self._token
+                and now < self._token_expires
+                and self._token != failed_token
+            ):
+                return self._token
+
+            headers = build_acs_headers(
+                access_key_id, secret_access_key, host=site.mint_host
+            )
+            headers.pop("host", None)  # aiohttp sets Host from the URL
+            headers["Accept"] = "application/json"
+            headers["User-Agent"] = USER_AGENT
+            payload = await self._post_json_bytes(
+                f"https://{site.mint_host}{ACS_PATH}",
+                b"",
+                headers=headers,
+                timeout=30,
+                allow_4xx_json=True,
+            )
+            token = ""
+            if isinstance(payload, dict):
+                token = str(payload.get("cliAccessToken") or "").strip()
+            if token:
+                self._token = token
+                self._token_expires = time.monotonic() + TOKEN_TTL_SECONDS
+                return token
+
+            code = ""
+            message = ""
+            if isinstance(payload, dict):
+                code = str(payload.get("Code") or payload.get("code") or "")
+                message = str(payload.get("Message") or payload.get("message") or "")
+            detail = (
+                f"{code}: {message}"
+                if code and message
+                else (code or message or "missing cliAccessToken")
+            )
+            error_cls = (
+                ProviderAuthError if _is_acs_auth_code(code) else ProviderError
+            )
+            raise error_cls(f"GenerateCLIAccessToken failed: {self.redact(detail)}")
 
     async def _console_call(
         self,
@@ -363,7 +421,7 @@ class BailianTokenPlanProvider(BaseProvider):
             "console": "ONE_CONSOLE",
             "productCode": "p_efm",
             "switchUserType": 3,
-            "consoleSite": "BAILIAN_ALIYUN",
+            "consoleSite": site.console_site,
         }
         params = json.dumps(
             {"Api": api, "V": "1.0", "Data": {**(data or {}), "cornerstoneParam": cornerstone}},
@@ -407,22 +465,31 @@ class BailianTokenPlanProvider(BaseProvider):
             token, site
         )
 
-        usage_error = console_error(usage_payload)
-        if usage_error and _matches(f"{usage_error[0]} {usage_error[1]}", _SESSION_EXPIRED_HINTS):
+        errors = [
+            console_error(payload)
+            for payload in (usage_payload, subscription_payload, addon_payload)
+        ]
+        if any(
+            error is not None and _is_session_expired(*error) for error in errors
+        ):
             token = await self._async_get_token(
-                access_key_id, secret_access_key, site, force=True
+                access_key_id, secret_access_key, site, failed_token=token
             )
             usage_payload, subscription_payload, addon_payload = (
                 await self._fetch_payloads(token, site)
             )
-            usage_error = console_error(usage_payload)
+            errors = [
+                console_error(payload)
+                for payload in (usage_payload, subscription_payload, addon_payload)
+            ]
 
+        usage_error = errors[0]
         if usage_error:
             code, message = usage_error
             detail = f"{code}: {message}" if message else code
             error_cls = (
                 ProviderAuthError
-                if _matches(f"{code} {message}", _CONSOLE_AUTH_HINTS)
+                if _is_console_auth(code, message)
                 else ProviderError
             )
             raise error_cls(f"Bailian Token Plan error: {self.redact(detail)}")

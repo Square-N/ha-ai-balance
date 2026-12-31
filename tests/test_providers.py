@@ -16,7 +16,7 @@ import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -1059,6 +1059,257 @@ def test_volc_ark_plan_remaining_days():
     assert snapshot.plan is None
     assert snapshot.quotas[0].window == "30d"
     assert snapshot.quotas[0].translation_key == "quota_monthly"
+
+
+
+def test_quota_entity_key_and_translation_files():
+    from custom_components.ai_balance.providers.base import QuotaItem
+
+    a = QuotaItem(window="1m", label="x", unique_prefix="credits")
+    b = QuotaItem(window="1m", label="x", unique_prefix="afp")
+    assert a.entity_key == ("credits", "1m")
+    assert a.entity_key != b.entity_key
+
+    for name in (
+        "strings.json",
+        "translations/en.json",
+        "translations/zh-Hans.json",
+    ):
+        data = json.loads(
+            (ROOT / "custom_components/ai_balance" / name).read_text(encoding="utf-8")
+        )
+        sensors = data["entity"]["sensor"]
+        for key in (
+            "quota_5h",
+            "quota_daily",
+            "quota_weekly",
+            "quota_monthly",
+            "quota_window",
+            "remaining_days",
+        ):
+            assert key in sensors, (name, key)
+        assert "{window}" in sensors["quota_window"]["name"]
+
+
+def test_bailian_token_plan_error_classification():
+    usage = _console_err("InternalError")
+    usage["data"]["errorMsg"] = "upstream forbidden by gateway policy"
+    provider = get_provider_class("bailian_token_plan")(
+        RouteSession(_btp_routes(usage)),
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError:
+        raise AssertionError("non-auth code with forbidden message must not be auth")
+    except ProviderError as err:
+        assert "InternalError" in str(err)
+    else:
+        raise AssertionError("error expected")
+
+    provider = get_provider_class("bailian_token_plan")(
+        RouteSession(_btp_routes(_console_err("NoPermission"))),
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError:
+        pass
+    else:
+        raise AssertionError("NoPermission code must raise ProviderAuthError")
+
+    for mint_code, expected in (
+        ("Forbidden.RAM", ProviderAuthError),
+        ("InternalError", ProviderError),
+    ):
+        provider = get_provider_class("bailian_token_plan")(
+            RouteSession(
+                _btp_routes(
+                    _console_ok({}),
+                    mint=(400, {"Code": mint_code, "Message": "forbidden"}),
+                )
+            ),
+            {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+        )
+        try:
+            asyncio.run(provider.async_fetch())
+        except expected:
+            pass
+        else:
+            raise AssertionError(f"{mint_code} should raise {expected.__name__}")
+
+
+def test_bailian_token_plan_retry_still_expired():
+    expired = _console_err("ConsoleNeedLogin")
+    session = RouteSession(
+        [
+            (
+                "generateAccessToken",
+                [(200, {"cliAccessToken": "tok-a"}), (200, {"cliAccessToken": "tok-b"})],
+            ),
+            ("/v2/usage", [(200, expired), (200, expired)]),
+            ("/v2/subscription", (200, _console_ok({"specCode": "lite"}))),
+            ("/v2/addon/summary", (200, _console_ok({"activeCount": 0.0}))),
+        ]
+    )
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError as err:
+        assert "ConsoleNeedLogin" in str(err)
+    else:
+        raise AssertionError("persistent ConsoleNeedLogin must raise ProviderAuthError")
+    assert len([c for c in session.calls if "generateAccessToken" in c["url"]]) == 2
+    assert len([c for c in session.calls if "/v2/usage" in unquote(c["url"])]) == 2
+
+
+def test_bailian_token_plan_subscription_expired_triggers_retry():
+    usage = _console_ok(
+        {"per1MonthUsedCredits": 1.0, "per1MonthTotalCredits": 20000.0}
+    )
+    expired = _console_err("ConsoleNeedLogin")
+    success = _console_ok({"specCode": "lite", "remainingDays": 5, "status": "VALID"})
+    session = RouteSession(
+        [
+            (
+                "generateAccessToken",
+                [(200, {"cliAccessToken": "tok-a"}), (200, {"cliAccessToken": "tok-b"})],
+            ),
+            ("/v2/usage", (200, usage)),
+            ("/v2/subscription", [(200, expired), (200, success)]),
+            ("/v2/addon/summary", (200, _console_ok({"activeCount": 0.0}))),
+        ]
+    )
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan is not None
+    assert snapshot.plan.remaining_days == 5.0
+    assert len([c for c in session.calls if "generateAccessToken" in c["url"]]) == 2
+    assert len([c for c in session.calls if "/v2/usage" in unquote(c["url"])]) == 2
+    assert len([c for c in session.calls if "/v2/subscription" in unquote(c["url"])]) == 2
+
+
+def test_bailian_token_plan_intl_site_and_cornerstone():
+    usage = _console_ok(
+        {"per1MonthUsedCredits": 1.0, "per1MonthTotalCredits": 20000.0}
+    )
+    session = RouteSession(_btp_routes(usage))
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {
+            "access_key_id": "AKID",
+            "access_key_secret": "secret-example",
+            "site": "intl_ap_southeast_1",
+        },
+    )
+    asyncio.run(provider.async_fetch())
+    console = next(c for c in session.calls if "/cli/api.json" in c["url"])
+    assert "bailian-singapore-cs.alibabacloud.com" in console["url"]
+    assert "action=IntlBroadScopeAspnGateway" in console["url"]
+    form = parse_qs(console["data"].decode("utf-8"))
+    params = json.loads(form["params"][0])
+    assert params["Data"]["cornerstoneParam"]["consoleSite"] == "BAILIAN_ALIYUN"
+    mint = session.calls[0]
+    assert "modelstudio.ap-southeast-1.aliyuncs.com" in mint["url"]
+
+
+def test_get_json_allow_4xx_json_403():
+    from custom_components.ai_balance.providers.base import BaseProvider
+
+    class Probe(BaseProvider):
+        key = "probe"
+        label = "Probe"
+
+    session = FakeSession((403, {"Code": "Forbidden", "Message": "nope"}))
+    payload = asyncio.run(
+        Probe(session, {})._get_json("https://example.test/", allow_4xx_json=True)
+    )
+    assert payload["Code"] == "Forbidden"
+
+    session = FakeSession((403, {"Code": "Forbidden", "Message": "nope"}))
+    try:
+        asyncio.run(Probe(session, {})._get_json("https://example.test/"))
+    except ProviderAuthError:
+        pass
+    else:
+        raise AssertionError("403 without allow_4xx_json must still be auth")
+
+
+def _volc_afp_payload():
+    return {
+        "ResponseMetadata": {"RequestId": "r1"},
+        "Result": {
+            "PlanType": "Small",
+            "AFPMonthly": {"Quota": "1000", "Used": "100", "ResetTime": 1767600000000},
+        },
+    }
+
+
+def test_volc_ark_plan_remaining_days_edge_cases():
+    now = datetime.now(timezone.utc)
+    for end_value, expected in (
+        ("not-a-date", None),
+        ((now - timedelta(days=2)).isoformat(), 0.0),
+    ):
+        plan_payload = {
+            "ResponseMetadata": {"RequestId": "r2"},
+            "Result": {
+                "PlanType": "Small",
+                "Status": "Running",
+                "StartTime": "2026-01-01T00:00:00+08:00",
+                "EndTime": end_value,
+                "AutoRenew": False,
+            },
+        }
+        session = FakeSession([(200, _volc_afp_payload()), (200, plan_payload)])
+        provider = get_provider_class("volc_ark_plan")(
+            session,
+            {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+        )
+        snapshot = asyncio.run(provider.async_fetch())
+        assert snapshot.plan is not None
+        if expected is None:
+            assert snapshot.plan.remaining_days is None
+            assert snapshot.plan.end_time is None
+        else:
+            assert snapshot.plan.remaining_days == expected
+
+    # naive ISO timestamp is treated as UTC
+    plan_payload = {
+        "ResponseMetadata": {"RequestId": "r2"},
+        "Result": {
+            "PlanType": "Small",
+            "Status": "Running",
+            "StartTime": "2026-01-01T00:00:00",
+            "EndTime": "2030-01-01T00:00:00",
+            "AutoRenew": False,
+        },
+    }
+    session = FakeSession([(200, _volc_afp_payload()), (200, plan_payload)])
+    provider = get_provider_class("volc_ark_plan")(
+        session,
+        {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan.end_time.utcoffset().total_seconds() == 0
+    assert snapshot.plan.remaining_days is not None and snapshot.plan.remaining_days > 1000
+
+    # a timeout while fetching the plan must not fail the AFP quotas
+    session = FakeSession([(200, _volc_afp_payload()), asyncio.TimeoutError()])
+    provider = get_provider_class("volc_ark_plan")(
+        session,
+        {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan is None
+    assert snapshot.quotas and snapshot.quotas[0].window == "30d"
+    assert len(session.calls) == 2
 
 
 if __name__ == "__main__":

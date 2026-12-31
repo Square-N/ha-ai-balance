@@ -178,6 +178,12 @@ class QuotaItem:
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def entity_key(self) -> tuple[str, str]:
+        """Identity of this quota sensor within one config entry."""
+
+        return (self.unique_prefix, self.window)
+
+    @property
     def remaining(self) -> float | None:
         if self.used is None or self.quota is None:
             return None
@@ -259,7 +265,9 @@ class BaseProvider:
                 allow_redirects=False,
             ) as response:
                 body = await response.text()
-                if response.status in (401, 403):
+                if response.status == 401 or (
+                    response.status == 403 and not allow_4xx_json
+                ):
                     raise ProviderAuthError(
                         f"HTTP {response.status}: {self.redact(body[:300])}"
                     )

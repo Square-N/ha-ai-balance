@@ -159,6 +159,9 @@
       },
       "remaining_days": {
         "name": "剩余天数"
+      },
+      "quota_window": {
+        "name": "{window} 使用率"
       }
     },
     "binary_sensor": {

@@ -140,13 +140,17 @@ class QuotaUsageSensor(AiBalanceEntity, SensorEntity):
         quota: QuotaItem,
     ) -> None:
         super().__init__(coordinator, entry)
-        self._window = quota.window
+        self._key = quota.entity_key
         self._attr_unique_id = (
             f"{entry.entry_id}_{quota.unique_prefix}_{quota.window}"
         )
-        self._attr_translation_key = quota.translation_key
-        if quota.translation_key is None:
-            self._attr_name = quota.label
+        if quota.translation_key is not None:
+            self._attr_translation_key = quota.translation_key
+        else:
+            # Unknown future window: keep the entity id English regardless of
+            # the HA language and avoid a static Chinese label in the name.
+            self._attr_translation_key = "quota_window"
+            self._attr_translation_placeholders = {"window": quota.window}
         self._attr_entity_registry_enabled_default = quota.enabled_default
 
     def _quota(self) -> QuotaItem | None:
@@ -154,7 +158,7 @@ class QuotaUsageSensor(AiBalanceEntity, SensorEntity):
         if snapshot is None:
             return None
         return next(
-            (quota for quota in snapshot.quotas if quota.window == self._window),
+            (quota for quota in snapshot.quotas if quota.entity_key == self._key),
             None,
         )
 
@@ -169,7 +173,7 @@ class QuotaUsageSensor(AiBalanceEntity, SensorEntity):
         snapshot = self.coordinator.data
         attrs: dict[str, object] = {
             "provider": snapshot.provider if snapshot else self._slug,
-            "window": self._window,
+            "window": self._key[1],
             "unit": quota.unit if quota else None,
             "used": quota.used if quota else None,
             "quota": quota.quota if quota else None,
@@ -251,7 +255,7 @@ async def async_setup_entry(
     coordinator: BalanceCoordinator = hass.data[DOMAIN][entry.entry_id]
     known_currencies: set[str] = set()
     known_total_spent: set[str] = set()
-    known_quota_windows: set[str] = set()
+    known_quota_windows: set[tuple[str, str]] = set()
     known_plan_sensors: set[str] = set()
 
     @callback
@@ -282,8 +286,8 @@ async def async_setup_entry(
             async_add_entities(new, update_before_add=False)
         new_quota: list[SensorEntity] = []
         for quota in snapshot.quotas:
-            if quota.window not in known_quota_windows:
-                known_quota_windows.add(quota.window)
+            if quota.entity_key not in known_quota_windows:
+                known_quota_windows.add(quota.entity_key)
                 new_quota.append(QuotaUsageSensor(coordinator, entry, quota))
         if (
             snapshot.plan is not None
