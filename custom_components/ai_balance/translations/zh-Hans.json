@@ -11,7 +11,8 @@
           "bailian": "百炼 / 阿里云",
           "glm": "GLM / 智谱",
           "kimi": "Kimi / Moonshot",
-          "volc_ark_plan": "火山方舟 Agent Plan"
+          "volc_ark_plan": "火山方舟 Agent Plan",
+          "bailian_token_plan": "百炼 Token Plan"
         }
       },
       "vapi": {
@@ -83,6 +84,16 @@
           "access_key_id": "AccessKey ID",
           "access_key_secret": "AccessKey Secret"
         }
+      },
+      "bailian_token_plan": {
+        "title": "百炼 Token Plan",
+        "description": "查询阿里云百炼 Token Plan 套餐额度（月 Credits）。该接口走官方 bl CLI 使用的控制台网关，属未公开接口，后续存在改版失效可能。需使用有 Token Plan 读取权限的 AccessKey：RAM 用户需授予 AliyunTokenPlanReadOnlyAccess、AliyunBSSReadOnlyAccess 及自定义策略 modelstudio:GenerateCLIAccessToken，并在百炼控制台「账号管理 → 权限管理」加入业务空间、编辑权限中勾选「智能体-操作」。不要使用 sk-sp- 推理密钥，它无法查询余量。\n\n[打开控制台]({docs_url})",
+        "data": {
+          "access_key_id": "AccessKey ID",
+          "access_key_secret": "AccessKey Secret",
+          "site": "站点",
+          "account_name": "账户备注（可选）"
+        }
       }
     },
     "error": {
@@ -105,6 +116,59 @@
           "scan_interval": "刷新间隔（分钟）",
           "low_balance_threshold": "低余额阈值"
         }
+      }
+    }
+  },
+  "selector": {
+    "bailian_token_plan_site": {
+      "options": {
+        "domestic_cn_beijing": "中国站 · 华北2（北京）",
+        "domestic_ap_southeast_1": "中国站 · 新加坡（ap-southeast-1）",
+        "intl_ap_southeast_1": "国际站 · 新加坡（ap-southeast-1）"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "balance": {
+        "name": "余额"
+      },
+      "balance_currency": {
+        "name": "余额（{currency}）"
+      },
+      "total_spent": {
+        "name": "累计消费"
+      },
+      "total_spent_currency": {
+        "name": "累计消费（{currency}）"
+      },
+      "last_refresh": {
+        "name": "最近刷新"
+      },
+      "quota_5h": {
+        "name": "5 小时使用率"
+      },
+      "quota_daily": {
+        "name": "日使用率"
+      },
+      "quota_weekly": {
+        "name": "周使用率"
+      },
+      "quota_monthly": {
+        "name": "月使用率"
+      },
+      "remaining_days": {
+        "name": "剩余天数"
+      }
+    },
+    "binary_sensor": {
+      "low_balance": {
+        "name": "低余额"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "刷新"
       }
     }
   }

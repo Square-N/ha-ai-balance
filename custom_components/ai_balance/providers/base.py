@@ -11,10 +11,10 @@ import asyncio
 import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Mapping
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlencode
 
 import aiohttp
 
@@ -89,6 +89,18 @@ def hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def ms_to_datetime(value: Any) -> datetime | None:
+    """Convert epoch milliseconds to an aware UTC datetime."""
+
+    number = to_float(value)
+    if number is None or number <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(number / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 @dataclass(slots=True)
 class BalanceItem:
     """One currency's balance for one provider."""
@@ -116,6 +128,20 @@ class BalanceItem:
 
 
 @dataclass(slots=True)
+class PlanInfo:
+    """Subscription metadata for quota-based plans (optional)."""
+
+    plan_type: str | None = None
+    status: str | None = None
+    remaining_days: float | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    auto_renew: bool | None = None
+    instance_code: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class BalanceSnapshot:
     """A provider's full answer, normalised across providers."""
 
@@ -124,6 +150,7 @@ class BalanceSnapshot:
     available_flag: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict)
     quotas: list["QuotaItem"] = field(default_factory=list)
+    plan: PlanInfo | None = None
 
 
 @dataclass(slots=True)
@@ -142,6 +169,13 @@ class QuotaItem:
     reset_time: datetime | None = None
     subscribe_time: datetime | None = None
     enabled_default: bool = True
+    # Entity translation key (quota_5h, quota_monthly, ...); when unset the
+    # sensor falls back to ``label`` as a static name.
+    translation_key: str | None = None
+    # Prefix of the entity registry unique id. Must stay "afp" for the
+    # Volcengine Agent Plan entries so existing registry rows keep matching.
+    unique_prefix: str = "afp"
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def remaining(self) -> float | None:
@@ -334,6 +368,28 @@ class BaseProvider:
             raise ProviderError(
                 f"request failed: {type(err).__name__}: {self.redact(str(err))}"
             ) from err
+
+    async def _post_form(
+        self,
+        url: str,
+        form: Mapping[str, Any],
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 25,
+        allow_4xx_json: bool = False,
+    ) -> Any:
+        """POST a url-encoded form body and decode the JSON response."""
+
+        body = urlencode({key: str(value) for key, value in form.items()}).encode("utf-8")
+        merged = {"Content-Type": "application/x-www-form-urlencoded"}
+        merged.update(headers or {})
+        return await self._post_json_bytes(
+            url,
+            body,
+            headers=merged,
+            timeout=timeout,
+            allow_4xx_json=allow_4xx_json,
+        )
 
     async def async_fetch(self) -> BalanceSnapshot:
         raise NotImplementedError

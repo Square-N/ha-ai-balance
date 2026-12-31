@@ -17,13 +17,12 @@ from .entity import AiBalanceEntity
 class RefreshButton(AiBalanceEntity, ButtonEntity):
     """Force a provider refresh, e.g. from a state2mqtt-driven automation."""
 
-    _attr_name = "刷新"
+    _attr_translation_key = "refresh"
     _attr_icon = "mdi:refresh"
 
     def __init__(self, coordinator: BalanceCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry)
         self._attr_unique_id = f"{entry.entry_id}_refresh"
-        self.entity_id = f"button.{self._slug}_refresh"
         self._last_press: float | None = None
 
     @property

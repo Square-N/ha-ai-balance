@@ -23,7 +23,7 @@ class LowBalanceBinarySensor(AiBalanceEntity, BinarySensorEntity):
     """On when the primary currency's available balance hits the threshold."""
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
-    _attr_name = "低余额"
+    _attr_translation_key = "low_balance"
     _attr_icon = "mdi:alert-outline"
 
     def __init__(self, coordinator: BalanceCoordinator, entry: ConfigEntry) -> None:
@@ -32,7 +32,6 @@ class LowBalanceBinarySensor(AiBalanceEntity, BinarySensorEntity):
             entry.options.get(CONF_LOW_BALANCE_THRESHOLD) or DEFAULT_LOW_BALANCE_THRESHOLD
         )
         self._attr_unique_id = f"{entry.entry_id}_low_balance"
-        self.entity_id = f"binary_sensor.{self._slug}_low_balance"
 
     @property
     def _primary(self):

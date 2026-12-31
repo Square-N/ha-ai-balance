@@ -13,6 +13,7 @@ import asyncio
 import json
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -48,6 +49,9 @@ _install_ha_stubs()
 
 from custom_components.ai_balance.providers import get_provider_class  # noqa: E402
 from custom_components.ai_balance.providers.bailian import build_signed_url  # noqa: E402
+from custom_components.ai_balance.providers.bailian_token_plan import (  # noqa: E402
+    build_acs_headers,
+)
 from custom_components.ai_balance.providers.base import (  # noqa: E402
     ProviderAuthError,
     ProviderError,
@@ -641,6 +645,420 @@ def test_volc_ark_plan_403_and_redaction():
         assert "<REDACTED>" in str(err)
     else:
         raise AssertionError("error should be raised")
+
+
+# ---------------- Bailian Token Plan (unofficial console API) ----------------
+
+
+class RouteSession(FakeSession):
+    """Fake request-router: matches (needle, response) against the URL."""
+
+    def __init__(self, routes) -> None:
+        super().__init__([])
+        self.routes = routes
+
+    def post(self, url, data=None, headers=None, timeout=None, **kwargs):
+        self.calls.append(
+            {
+                "url": url,
+                "data": data,
+                "headers": headers or {},
+                "timeout": timeout,
+                "allow_redirects": kwargs.get("allow_redirects"),
+            }
+        )
+        decoded = __import__("urllib.parse", fromlist=["unquote"]).unquote(url)
+        for needle, response in self.routes:
+            if needle not in decoded:
+                continue
+            if isinstance(response, list):
+                item = response.pop(0) if len(response) > 1 else response[0]
+            else:
+                item = response
+            if isinstance(item, Exception):
+                raise item
+            status, payload = item
+            body = payload if isinstance(payload, str) else json.dumps(payload)
+            return FakeResponse(status, body)
+        raise AssertionError(f"unexpected POST url: {url}")
+
+
+def _console_ok(data: dict) -> dict:
+    return {
+        "code": "200",
+        "data": {
+            "DataV2": {
+                "ret": ["SUCCESS::接口调用成功"],
+                "data": {
+                    "msg": "Success.",
+                    "code": "SUCCESS",
+                    "requestId": "req-1",
+                    "success": True,
+                    "data": data,
+                },
+            },
+            "success": True,
+            "httpStatus": 200,
+            "errorCode": "",
+            "api": "test",
+            "errorMsg": "",
+        },
+        "httpStatusCode": "200",
+        "requestId": "req-1",
+        "successResponse": True,
+    }
+
+
+def _console_err(code_name: str) -> dict:
+    return {
+        "code": "200",
+        "data": {
+            "success": False,
+            "errorCode": code_name,
+            "errorMsg": "denied",
+        },
+        "httpStatusCode": "200",
+        "requestId": "req-1",
+        "successResponse": True,
+    }
+
+
+def _btp_routes(usage, subscription=None, addon=None, mint=(200, {"cliAccessToken": "tok-1"})):
+    status, body = mint
+    return [
+        ("generateAccessToken", (status, body)),
+        ("/v2/usage", (200, usage)),
+        (
+            "/v2/subscription",
+            (200, subscription if subscription is not None else _console_ok({"specCode": "lite"})),
+        ),
+        (
+            "/v2/addon/summary",
+            (200, addon if addon is not None else _console_ok({"activeCount": 0, "remainingCredits": 0.0, "totalCredits": 0.0})),
+        ),
+    ]
+
+
+def test_bailian_token_plan_acs_headers():
+    headers = build_acs_headers(
+        "AKID",
+        "secret-example",
+        host="modelstudio.cn-beijing.aliyuncs.com",
+        x_date="2026-12-31T00:00:00Z",
+        nonce="fixed-nonce",
+    )
+    assert headers["x-acs-action"] == "GenerateCLIAccessToken"
+    assert headers["x-acs-version"] == "2026-02-10"
+    assert headers["host"] == "modelstudio.cn-beijing.aliyuncs.com"
+    assert headers["authorization"].startswith(
+        "ACS3-HMAC-SHA256 Credential=AKID,SignedHeaders="
+    )
+    assert "x-acs-signature-nonce" in headers["authorization"]
+    assert headers["x-acs-signature-nonce"] == "fixed-nonce"
+
+
+def test_bailian_token_plan_parse():
+    usage = _console_ok(
+        {
+            "per1MonthPercentage": 0.0023812918,
+            "promoUsedCredits": 1.0,
+            "promoTotalCredits": 10.0,
+            "per1MonthUsedCredits": 47.625836,
+            "per1MonthTotalCredits": 20000.0,
+            "per1MonthResetTime": 1801411200000,
+        }
+    )
+    subscription = _console_ok(
+        {
+            "instanceCode": "sfm_tokenplansolo_public_cn-6h6543jrk1n",
+            "specCode": "lite",
+            "remainingDays": 31,
+            "startTime": 1798722148000,
+            "endTime": 1801411200000,
+            "autoRenewFlag": False,
+            "status": "VALID",
+        }
+    )
+    addon = _console_ok(
+        {"remainingCredits": 0.0, "activeCount": 0, "totalCredits": 0.0}
+    )
+    session = RouteSession(_btp_routes(usage, subscription, addon))
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {
+            "access_key_id": "AKID",
+            "access_key_secret": "secret-example",
+            "site": "domestic_cn_beijing",
+        },
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+
+    assert snapshot.items == []
+    assert snapshot.raw["plan_type"] == "lite"
+    quota = snapshot.quotas[0]
+    assert quota.window == "1m"
+    assert quota.label == "月使用率"
+    assert quota.unit == "Credits"
+    assert quota.used == 47.625836 and quota.quota == 20000.0
+    assert abs(quota.usage_percent - 0.23812918) < 1e-6
+    assert quota.translation_key == "quota_monthly"
+    assert quota.enabled_default is True
+    assert quota.unique_prefix == "credits"
+    assert quota.reset_time is not None and quota.reset_time.tzinfo is not None
+    assert quota.extra["promo_used_credits"] == 1.0
+    assert quota.extra["promo_total_credits"] == 10.0
+    assert quota.extra["addon_active_count"] == 0
+    assert quota.extra["addon_total_credits"] == 0.0
+
+    plan = snapshot.plan
+    assert plan is not None
+    assert plan.plan_type == "lite" and plan.status == "VALID"
+    assert plan.remaining_days == 31.0
+    assert plan.auto_renew is False
+    assert plan.instance_code == "sfm_tokenplansolo_public_cn-6h6543jrk1n"
+    assert plan.start_time and plan.end_time
+
+    assert len(session.calls) == 4
+    mint = session.calls[0]
+    assert "modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken" in mint["url"]
+    assert mint["headers"]["authorization"].startswith("ACS3-HMAC-SHA256 Credential=AKID,")
+    assert "host" not in {key.lower() for key in mint["headers"]}
+    console = session.calls[1]
+    assert "bailian-cs.console.aliyun.com/cli/api.json" in console["url"]
+    assert "action=BroadScopeAspnGateway" in console["url"]
+    assert console["headers"]["Authorization"] == "Bearer tok-1"
+    assert b"region=cn-beijing" in console["data"]
+
+
+def test_bailian_token_plan_windows_defaults():
+    usage = _console_ok(
+        {
+            "per5HourPercentage": 0.05,
+            "per5HourUsedCredits": 35.0,
+            "per5HourTotalCredits": 700.0,
+            "per5HourResetTime": 1801411200000,
+            "per1WeekPercentage": 0.01,
+            "per1WeekUsedCredits": 10.0,
+            "per1WeekTotalCredits": 1000.0,
+            "per1WeekResetTime": 1801411200000,
+            "per1MonthPercentage": 0.001,
+            "per1MonthUsedCredits": 20.0,
+            "per1MonthTotalCredits": 20000.0,
+            "per1MonthResetTime": 1801411200000,
+        }
+    )
+    session = RouteSession(_btp_routes(usage))
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    quotas = {quota.window: quota for quota in snapshot.quotas}
+    assert list(quotas) == ["5h", "1w", "1m"]
+    assert quotas["5h"].enabled_default is False
+    assert quotas["1w"].enabled_default is False
+    assert quotas["1m"].enabled_default is True
+    assert quotas["5h"].translation_key == "quota_5h"
+    assert quotas["1w"].translation_key == "quota_weekly"
+    assert quotas["1m"].translation_key == "quota_monthly"
+
+
+def test_bailian_token_plan_auth_and_degrade():
+    mint_err = (400, {"Code": "NoPermission", "Message": "not authorized AKID secret-example"})
+    session = RouteSession(_btp_routes(_console_ok({}), mint=mint_err))
+    provider = get_provider_class("bailian_token_plan")(
+        session, {"access_key_id": "AKID", "access_key_secret": "secret-example"}
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError as err:
+        assert "NoPermission" in str(err)
+        assert "secret-example" not in str(err)
+        assert "<REDACTED>" in str(err)
+    else:
+        raise AssertionError("mint NoPermission must raise ProviderAuthError")
+
+    usage_err = RouteSession(
+        _btp_routes(_console_err("BailianGateway.Team.NotAuthorised"))
+    )
+    provider = get_provider_class("bailian_token_plan")(
+        usage_err,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError as err:
+        assert "NotAuthorised" in str(err)
+    else:
+        raise AssertionError("console NotAuthorised must raise ProviderAuthError")
+
+    internal_err = RouteSession(_btp_routes(_console_err("InternalError")))
+    provider = get_provider_class("bailian_token_plan")(
+        internal_err,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderAuthError:
+        raise AssertionError("console InternalError must not be an auth error")
+    except ProviderError:
+        pass
+    else:
+        raise AssertionError("console InternalError must raise ProviderError")
+
+    # subscription failure only loses the plan metadata; usage still works
+    usage = _console_ok(
+        {"per1MonthUsedCredits": 1.0, "per1MonthTotalCredits": 20000.0}
+    )
+    partial = RouteSession(
+        _btp_routes(
+            usage,
+            subscription=_console_err("InternalError"),
+            addon=_console_err("InternalError"),
+        )
+    )
+    provider = get_provider_class("bailian_token_plan")(
+        partial,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan is None
+    assert snapshot.quotas[0].window == "1m"
+    assert "addon_total_credits" not in snapshot.quotas[0].extra
+
+
+def test_bailian_token_plan_token_cache_and_retry():
+    usage = _console_ok(
+        {"per1MonthUsedCredits": 1.0, "per1MonthTotalCredits": 20000.0}
+    )
+    session = RouteSession(_btp_routes(usage))
+    provider = get_provider_class("bailian_token_plan")(
+        session,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    asyncio.run(provider.async_fetch())
+    asyncio.run(provider.async_fetch())
+    mint_calls = [call for call in session.calls if "generateAccessToken" in call["url"]]
+    assert len(mint_calls) == 1
+    assert len(session.calls) == 7  # 1 mint + 2 * 3 console calls
+
+    provider._token_expires = 0
+    asyncio.run(provider.async_fetch())
+    mint_calls = [call for call in session.calls if "generateAccessToken" in call["url"]]
+    assert len(mint_calls) == 2
+
+    # console session expiry: force re-mint and retry once
+    expired_usage = _console_err("ConsoleNeedLogin")
+    retry_session = RouteSession(
+        [
+            ("generateAccessToken", [ (200, {"cliAccessToken": "tok-a"}), (200, {"cliAccessToken": "tok-b"}) ]),
+            ("/v2/usage", [(200, expired_usage), (200, usage)]),
+            ("/v2/subscription", (200, _console_ok({"specCode": "lite"}))),
+            ("/v2/addon/summary", (200, _console_ok({"activeCount": 0.0}))),
+        ]
+    )
+    provider = get_provider_class("bailian_token_plan")(
+        retry_session,
+        {"access_key_id": "AKID", "access_key_secret": "secret-example"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.quotas[0].window == "1m"
+    mint_calls = [call for call in retry_session.calls if "generateAccessToken" in call["url"]]
+    assert len(mint_calls) == 2
+
+
+def test_bailian_token_plan_validation_and_registry():
+    cls = get_provider_class("bailian_token_plan")
+    assert cls.label == "Bailian Token Plan"
+    assert cls.unofficial is True
+    assert cls.has_monetary_balance is False
+    assert (
+        cls.unique_id(
+            {"access_key_id": "AKID", "site": "domestic_ap_southeast_1"}
+        )
+        == "bailian-token-plan-domestic_ap_southeast_1-AKID"
+    )
+    try:
+        cls.unique_id({})
+    except ProviderAuthError:
+        pass
+    else:
+        raise AssertionError("missing AccessKey ID must raise")
+
+    unknown_site = RouteSession([])
+    provider = cls(unknown_site, {"access_key_id": "AKID", "access_key_secret": "sk"})
+    provider.config["site"] = "nowhere"
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderError as err:
+        assert "site" in str(err)
+    else:
+        raise AssertionError("unknown site must raise ProviderError")
+
+    empty_usage = RouteSession(_btp_routes(_console_ok({"unexpected": 1})))
+    provider = cls(
+        empty_usage, {"access_key_id": "AKID", "access_key_secret": "secret-example"}
+    )
+    try:
+        asyncio.run(provider.async_fetch())
+    except ProviderError as err:
+        assert "no quota windows" in str(err)
+    else:
+        raise AssertionError("empty usage must raise ProviderError")
+
+
+def test_volc_ark_plan_remaining_days():
+    end = datetime.now(timezone.utc) + timedelta(days=3, hours=5)
+    start = end - timedelta(days=30)
+    afp = {
+        "ResponseMetadata": {"RequestId": "r1"},
+        "Result": {
+            "PlanType": "Small",
+            "AFPMonthly": {"Quota": "1000", "Used": "100", "ResetTime": 1767600000000},
+        },
+    }
+    plan_payload = {
+        "ResponseMetadata": {"RequestId": "r2"},
+        "Result": {
+            "PlanType": "Small",
+            "Status": "Running",
+            "StartTime": start.isoformat(),
+            "EndTime": end.isoformat(),
+            "AutoRenew": False,
+        },
+    }
+    session = FakeSession([(200, afp), (200, plan_payload)])
+    provider = get_provider_class("volc_ark_plan")(
+        session,
+        {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan is not None
+    assert snapshot.plan.plan_type == "Small"
+    assert snapshot.plan.status == "Running"
+    assert snapshot.plan.remaining_days == 3.0
+    assert snapshot.plan.auto_renew is False
+    assert session.calls[1]["data"] == b'{"Plan":"AgentPlan"}'
+    assert "Action=GetPersonalPlan" in session.calls[1]["url"]
+
+    # ResourceNotFound.Plan (no subscription) only drops the plan metadata
+    session = FakeSession(
+        [
+            (200, afp),
+            (
+                400,
+                {"ResponseMetadata": {"Error": {"Code": "ResourceNotFound.Plan", "Message": "none"}}},
+            ),
+        ]
+    )
+    provider = get_provider_class("volc_ark_plan")(
+        session,
+        {"access_key_id": "AKLT-test", "access_key_secret": "secret-test"},
+    )
+    snapshot = asyncio.run(provider.async_fetch())
+    assert snapshot.plan is None
+    assert snapshot.quotas[0].window == "30d"
+    assert snapshot.quotas[0].translation_key == "quota_monthly"
 
 
 if __name__ == "__main__":

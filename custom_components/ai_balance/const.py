@@ -8,7 +8,7 @@ from homeassistant.const import Platform
 
 DOMAIN: Final = "ai_balance"
 NAME: Final = "AI Balance"
-VERSION: Final = "0.3.0"
+VERSION: Final = "0.4.0"
 
 CONF_PROVIDER: Final = "provider"
 CONF_ACCOUNT_NAME: Final = "account_name"
@@ -20,6 +20,7 @@ CONF_USER_ID: Final = "user_id"
 CONF_QUOTA_PER_USD: Final = "quota_per_usd"
 CONF_ACCESS_KEY_ID: Final = "access_key_id"
 CONF_ACCESS_KEY_SECRET: Final = "access_key_secret"
+CONF_SITE: Final = "site"
 
 # Options
 CONF_SCAN_INTERVAL: Final = "scan_interval"

@@ -12,10 +12,12 @@ from ..const import CONF_ACCESS_KEY_ID, CONF_ACCESS_KEY_SECRET
 from .base import (
     BalanceSnapshot,
     BaseProvider,
+    PlanInfo,
     ProviderAuthError,
     ProviderError,
     QuotaItem,
     USER_AGENT,
+    ms_to_datetime,
     to_float,
 )
 
@@ -24,6 +26,8 @@ ARK_REGION = "cn-beijing"
 ARK_SERVICE = "ark"
 ARK_VERSION = "2024-01-01"
 GET_AFP_USAGE_ACTION = "GetAFPUsage"
+GET_PERSONAL_PLAN_ACTION = "GetPersonalPlan"
+GET_PERSONAL_PLAN_BODY = b'{"Plan":"AgentPlan"}'
 
 _AUTH_CODES = {
     "SignatureDoesNotMatch",
@@ -40,12 +44,12 @@ _AUTH_CODES = {
     "NoPermission",
 }
 
-# (response field, window id, sensor label, enabled by default)
+# (response field, window id, sensor label, enabled by default, translation key)
 _WINDOWS = (
-    ("AFPFiveHour", "5h", "5 小时使用率", True),
-    ("AFPDaily", "1d", "日使用率", False),
-    ("AFPWeekly", "7d", "周使用率", True),
-    ("AFPMonthly", "30d", "月使用率", True),
+    ("AFPFiveHour", "5h", "5 小时使用率", True, "quota_5h"),
+    ("AFPDaily", "1d", "日使用率", False, "quota_daily"),
+    ("AFPWeekly", "7d", "周使用率", True, "quota_weekly"),
+    ("AFPMonthly", "30d", "月使用率", True, "quota_monthly"),
 )
 
 
@@ -119,16 +123,18 @@ def build_signed_headers(
     }
 
 
-def _ms_to_datetime(value: Any) -> dt.datetime | None:
-    """Convert epoch milliseconds to an aware UTC datetime."""
+def _iso_to_datetime(value: Any) -> dt.datetime | None:
+    """Parse an ISO 8601 timestamp (as returned by GetPersonalPlan)."""
 
-    number = to_float(value)
-    if number is None or number <= 0:
+    if not isinstance(value, str) or not value:
         return None
     try:
-        return dt.datetime.fromtimestamp(number / 1000, tz=dt.timezone.utc)
-    except (OverflowError, OSError, ValueError):
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
 
 
 class VolcArkAgentPlanProvider(BaseProvider):
@@ -186,7 +192,7 @@ class VolcArkAgentPlanProvider(BaseProvider):
             raise ProviderError("Ark response is missing Result")
 
         quotas: list[QuotaItem] = []
-        for field, window, label, enabled in _WINDOWS:
+        for field, window, label, enabled, translation_key in _WINDOWS:
             entry = result.get(field)
             if not isinstance(entry, dict):
                 continue
@@ -197,17 +203,74 @@ class VolcArkAgentPlanProvider(BaseProvider):
                     used=to_float(entry.get("Used")),
                     quota=to_float(entry.get("Quota")),
                     unit="AFP",
-                    reset_time=_ms_to_datetime(entry.get("ResetTime")),
-                    subscribe_time=_ms_to_datetime(entry.get("SubscribeTime")),
+                    reset_time=ms_to_datetime(entry.get("ResetTime")),
+                    subscribe_time=ms_to_datetime(entry.get("SubscribeTime")),
                     enabled_default=enabled,
+                    translation_key=translation_key,
                 )
             )
         if not quotas:
             raise ProviderError("Ark returned no AFP quota windows")
 
+        plan = await self._async_fetch_plan(access_key_id, secret_access_key)
+
         return BalanceSnapshot(
             provider=self.key,
             items=[],
             quotas=quotas,
+            plan=plan,
             raw={"plan_type": result.get("PlanType")},
+        )
+
+    async def _async_fetch_plan(
+        self, access_key_id: str, secret_access_key: str
+    ) -> PlanInfo | None:
+        """Fetch plan tier/status/end date; optional, never fails the fetch."""
+
+        body = GET_PERSONAL_PLAN_BODY
+        headers = build_signed_headers(
+            access_key_id,
+            secret_access_key,
+            action=GET_PERSONAL_PLAN_ACTION,
+            body=body,
+        )
+        headers["Accept"] = "application/json"
+        headers["User-Agent"] = USER_AGENT
+        try:
+            payload = await self._post_json_bytes(
+                f"https://{ARK_HOST}/?Action={GET_PERSONAL_PLAN_ACTION}&Version={ARK_VERSION}",
+                body,
+                headers=headers,
+                timeout=20,
+                allow_4xx_json=True,
+            )
+        except ProviderError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        metadata = payload.get("ResponseMetadata")
+        error = metadata.get("Error") if isinstance(metadata, dict) else None
+        if isinstance(error, dict):
+            return None
+        result = payload.get("Result")
+        if not isinstance(result, dict):
+            return None
+
+        end_time = _iso_to_datetime(result.get("EndTime"))
+        remaining_days: float | None = None
+        if end_time is not None:
+            now = dt.datetime.now(dt.timezone.utc)
+            remaining_days = float(
+                max(0, int((end_time - now).total_seconds() // 86400))
+            )
+        plan_type = result.get("PlanType")
+        status = result.get("Status")
+        auto_renew = result.get("AutoRenew")
+        return PlanInfo(
+            plan_type=str(plan_type) if plan_type is not None else None,
+            status=str(status) if status is not None else None,
+            remaining_days=remaining_days,
+            start_time=_iso_to_datetime(result.get("StartTime")),
+            end_time=end_time,
+            auto_renew=auto_renew if isinstance(auto_renew, bool) else None,
         )

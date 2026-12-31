@@ -20,6 +20,7 @@ from .const import (
     CONF_PROVIDER,
     CONF_QUOTA_PER_USD,
     CONF_SCAN_INTERVAL,
+    CONF_SITE,
     CONF_USER_ID,
     DEFAULT_LOW_BALANCE_THRESHOLD,
     DEFAULT_SCAN_INTERVAL_MINUTES,
@@ -29,6 +30,7 @@ from .const import (
     MIN_SCAN_INTERVAL_MINUTES,
 )
 from .providers import PROVIDER_MENU, PROVIDERS, get_provider_class
+from .providers.bailian_token_plan import DEFAULT_SITE, SITES
 from .providers.base import ProviderAuthError, ProviderError
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,6 +64,21 @@ def _basic_schema(key: str) -> vol.Schema:
                 ): vol.All(vol.Coerce(int), vol.Range(min=1)),
             }
         )
+    if key == "bailian_token_plan":
+        return vol.Schema(
+            {
+                vol.Required(CONF_ACCESS_KEY_ID): _PLAIN_TEXT,
+                vol.Required(CONF_ACCESS_KEY_SECRET): _SECRET_TEXT,
+                vol.Required(CONF_SITE, default=DEFAULT_SITE): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(SITES),
+                        translation_key="bailian_token_plan_site",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_ACCOUNT_NAME, default=""): _PLAIN_TEXT,
+            }
+        )
     if key in ("bailian", "volc_ark_plan"):
         return vol.Schema(
             {
@@ -83,7 +100,7 @@ def _reauth_schema(key: str, data: Mapping[str, Any]) -> vol.Schema:
 
     if key == "vapi":
         return vol.Schema({vol.Required(CONF_ACCESS_TOKEN): _SECRET_TEXT})
-    if key in ("bailian", "volc_ark_plan"):
+    if key in ("bailian", "volc_ark_plan", "bailian_token_plan"):
         # The AccessKey ID is the account identity; only rotate the secret here.
         return vol.Schema({vol.Required(CONF_ACCESS_KEY_SECRET): _SECRET_TEXT})
     return vol.Schema({vol.Required(CONF_API_KEY): _SECRET_TEXT})
@@ -117,6 +134,9 @@ class AiBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_volc_ark_plan(self, user_input=None):
         return await self._async_provider_step("volc_ark_plan", user_input)
+
+    async def async_step_bailian_token_plan(self, user_input=None):
+        return await self._async_provider_step("bailian_token_plan", user_input)
 
     async def _async_provider_step(self, key: str, user_input: dict[str, Any] | None):
         cls = PROVIDERS[key]

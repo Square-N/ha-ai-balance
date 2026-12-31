@@ -11,7 +11,8 @@
           "bailian": "Bailian / Alibaba Cloud",
           "glm": "GLM / Z.AI",
           "kimi": "Kimi / Moonshot",
-          "volc_ark_plan": "Volcengine Ark Agent Plan"
+          "volc_ark_plan": "Volcengine Ark Agent Plan",
+          "bailian_token_plan": "Bailian Token Plan"
         }
       },
       "vapi": {
@@ -83,6 +84,16 @@
           "access_key_id": "AccessKey ID",
           "access_key_secret": "AccessKey secret"
         }
+      },
+      "bailian_token_plan": {
+        "title": "Bailian Token Plan",
+        "description": "Queries the Bailian Token Plan quota (monthly Credits). This talks to the console gateway used by the official bl CLI; it is an undocumented endpoint and may break when the console changes. Use an AccessKey that can read Token Plan usage: a RAM user needs AliyunTokenPlanReadOnlyAccess, AliyunBSSReadOnlyAccess and a custom policy for modelstudio:GenerateCLIAccessToken, must be added to the Model Studio workspace, and needs the \"Agent - Operate\" permission in the Model Studio console. Do not use a sk-sp- inference key: it cannot read quota.\n\n[Open console]({docs_url})",
+        "data": {
+          "access_key_id": "AccessKey ID",
+          "access_key_secret": "AccessKey secret",
+          "site": "Site",
+          "account_name": "Account name (optional)"
+        }
       }
     },
     "error": {
@@ -105,6 +116,59 @@
           "scan_interval": "Polling interval (minutes)",
           "low_balance_threshold": "Low balance threshold"
         }
+      }
+    }
+  },
+  "selector": {
+    "bailian_token_plan_site": {
+      "options": {
+        "domestic_cn_beijing": "China site · cn-beijing",
+        "domestic_ap_southeast_1": "China site · ap-southeast-1 (Singapore)",
+        "intl_ap_southeast_1": "International site · ap-southeast-1 (Singapore)"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "balance": {
+        "name": "Balance"
+      },
+      "balance_currency": {
+        "name": "Balance ({currency})"
+      },
+      "total_spent": {
+        "name": "Total spent"
+      },
+      "total_spent_currency": {
+        "name": "Total spent ({currency})"
+      },
+      "last_refresh": {
+        "name": "Last refresh"
+      },
+      "quota_5h": {
+        "name": "5h usage"
+      },
+      "quota_daily": {
+        "name": "Daily usage"
+      },
+      "quota_weekly": {
+        "name": "Weekly usage"
+      },
+      "quota_monthly": {
+        "name": "Monthly usage"
+      },
+      "remaining_days": {
+        "name": "Remaining days"
+      }
+    },
+    "binary_sensor": {
+      "low_balance": {
+        "name": "Low balance"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Refresh"
       }
     }
   }

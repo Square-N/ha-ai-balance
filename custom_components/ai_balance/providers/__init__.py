@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 from .bailian import BailianProvider
+from .bailian_token_plan import BailianTokenPlanProvider
 from .base import BaseProvider, BalanceItem, BalanceSnapshot, ProviderAuthError, ProviderError
 from .deepseek import DeepSeekProvider
 from .glm import GlmProvider
@@ -20,6 +21,7 @@ PROVIDERS: Final[dict[str, type[BaseProvider]]] = {
         DeepSeekProvider,
         MimoProvider,
         BailianProvider,
+        BailianTokenPlanProvider,
         GlmProvider,
         KimiProvider,
         VolcArkAgentPlanProvider,
@@ -32,6 +34,7 @@ PROVIDER_MENU: Final[tuple[str, ...]] = (
     "deepseek",
     "mimo",
     "bailian",
+    "bailian_token_plan",
     "glm",
     "kimi",
     "volc_ark_plan",

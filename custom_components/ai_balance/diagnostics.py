@@ -38,14 +38,29 @@ async def async_get_config_entry_diagnostics(
                     "quota": quota.quota,
                     "remaining": quota.remaining,
                     "enabled_default": quota.enabled_default,
+                    "translation_key": quota.translation_key,
                     "reset_time": quota.reset_time.isoformat()
                     if quota.reset_time
                     else None,
                     "subscribe_time": quota.subscribe_time.isoformat()
                     if quota.subscribe_time
                     else None,
+                    "extra": quota.extra,
                 }
             )
+    plan = snapshot.plan if snapshot else None
+    plan_data = None
+    if plan is not None:
+        plan_data = {
+            "plan_type": plan.plan_type,
+            "status": plan.status,
+            "remaining_days": plan.remaining_days,
+            "start_time": plan.start_time.isoformat() if plan.start_time else None,
+            "end_time": plan.end_time.isoformat() if plan.end_time else None,
+            "auto_renew": plan.auto_renew,
+            "instance_code": plan.instance_code,
+            "extra": plan.extra,
+        }
     return {
         "entry": {
             "title": entry.title,
@@ -62,6 +77,7 @@ async def async_get_config_entry_diagnostics(
             "available_flag": snapshot.available_flag,
             "items": [asdict(item) for item in snapshot.items],
             "quotas": quotas,
+            "plan": plan_data,
             "raw": snapshot.raw,
         }
         if snapshot
