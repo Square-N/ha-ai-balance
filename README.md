@@ -133,10 +133,11 @@
   - 建议在阿里云「访问控制 RAM」创建仅具备 `AliyunBSSReadOnlyAccess` 权限的子用户并生成永久 AccessKey。
 - **百炼 Token Plan**：
   - 查询百炼 Token Plan 套餐额度（与上面的阿里云账户余额为两个独立条目，可共用同一 AccessKey；**注意 `sk-sp-` 推理密钥无法查询余量**）。
-  - 该接口复用官方 `bl` CLI 使用的控制台网关（非公开接口，实体属性标注 `unofficial_api: true`），支持中国站（北京 / 新加坡）与国际站（新加坡）三个站点。
+  - 该接口复用官方 `bl` CLI 使用的控制台网关（非公开接口，实体属性标注 `unofficial_api: true`），支持中国站（北京 / 新加坡）与国际站（新加坡）三个站点（当前仅实测**中国站·北京**）。
   - 需满足两处权限：
     1. **RAM 授权**：授予 `AliyunTokenPlanReadOnlyAccess`、`AliyunBSSReadOnlyAccess` 及允许 `modelstudio:GenerateCLIAccessToken` 的自定义策略；
-    2. **百炼控制台授权**：在「账号管理 → 权限管理」中将该 RAM 用户加入对应业务空间，并在编辑权限中勾选「智能体-操作」。
+    2. **百炼控制台授权**：在「账号管理 → 权限管理」中将该 RAM 用户加入默认业务空间，并在编辑权限「应用」页签中勾选「智能体-操作」。
+  - 完整操作步骤与常见报错排查见：[套餐余量提供商权限配置指南](docs/quota-providers-guide.md#一阿里云百炼-token-plan)。
 
   <details>
   <summary>展开查看：modelstudio:GenerateCLIAccessToken 自定义 RAM 策略 JSON</summary>
@@ -159,6 +160,7 @@
 - **火山方舟 Agent Plan（个人版）**：
   - 仅支持个人版套餐；企业版席位需 `GetSeatAFPUsage` 等接口，暂未支持。
   - 需在火山引擎控制台「访问控制（IAM）→ 用户管理」新建子用户并授予 `ArkReadOnlyAccess` 权限，使用其 **AccessKey ID / Secret** 调用管控面 OpenAPI（与方舟推理 API Key 不是同一套凭据）。
+  - 完整操作步骤与常见报错排查见：[套餐余量提供商权限配置指南](docs/quota-providers-guide.md#二火山方舟-agent-plan个人版)。
 - **GLM / 智谱**：
   - 目前依赖控制台非公开接口（实体属性中会标注 `unofficial_api: true`），若官方页面改版可能导致接口失效。
 - **Kimi / Moonshot**：
