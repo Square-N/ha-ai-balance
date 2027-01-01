@@ -5,16 +5,13 @@
 </p>
 
 <p align="center">
-  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=Square-N&repository=ha-ai-balance&category=integration">
-    <img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." />
-  </a>
+  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=Square-N&repository=ha-ai-balance&category=integration"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." /></a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/Home%20Assistant-2025.8%2B-blue?logo=homeassistant" alt="Home Assistant 2025.8+" />
-  <a href="https://github.com/Square-N/ha-ai-balance/releases">
-    <img src="https://img.shields.io/github/v/release/Square-N/ha-ai-balance?include_prereleases" alt="GitHub Release" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/Square-N/ha-ai-balance" alt="License" />
-  </a>
+  <a href="https://github.com/Square-N/ha-ai-balance/releases"><img src="https://img.shields.io/github/v/release/Square-N/ha-ai-balance?include_prereleases" alt="GitHub Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Square-N/ha-ai-balance" alt="License" /></a>
 </p>
 
 在 Home Assistant 中统一监控 **8 家 AI 模型提供商**的账户余额与套餐余量。每个提供商/账户作为独立配置条目运行，轮询与实体完全隔离，内置**简体中文**与 **English** 界面翻译。
